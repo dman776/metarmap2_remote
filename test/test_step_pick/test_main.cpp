@@ -88,6 +88,19 @@ void test_tap_shows_at_once_till_a_poll_after_the_answer() {
   TEST_ASSERT_EQUAL_INT(900, s.secondsLeft);
 }
 
+void test_retap_held_keeps_its_count() {
+  Pick p;
+  MapLive live = held(2, 600, 1000);
+  p.asked(4, 2, 2000);  // the step held already
+  Shown s = p.shown(live, 2000);
+  TEST_ASSERT_EQUAL_INT(2, s.held);
+  TEST_ASSERT_EQUAL_INT(599, s.secondsLeft);
+  p.asked(5, 3, 2000);  // another step: its count isn't known yet
+  s = p.shown(live, 2000);
+  TEST_ASSERT_EQUAL_INT(3, s.held);
+  TEST_ASSERT_EQUAL_INT(-1, s.secondsLeft);
+}
+
 void test_now_lights_now() {
   Pick p;
   p.asked(3, 0, 0);
@@ -173,6 +186,7 @@ int main(int, char**) {
   RUN_TEST(test_shows_the_chart);
   RUN_TEST(test_old_chart);
   RUN_TEST(test_tap_shows_at_once_till_a_poll_after_the_answer);
+  RUN_TEST(test_retap_held_keeps_its_count);
   RUN_TEST(test_now_lights_now);
   RUN_TEST(test_refused_goes_back);
   RUN_TEST(test_only_the_last_taps_answer_counts);

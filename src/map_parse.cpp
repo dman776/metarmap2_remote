@@ -107,10 +107,18 @@ MapLive parseLive(JsonVariantConst doc) {
     live.hasStepPin = pinned.is<bool>();
     live.stepPinned = pinned | false;
     if (live.stepPinned) {
-      live.stepPinnedIndex = v["step"]["pinnedIndex"] | live.stepIndex;
-      live.stepIndex = live.stepPinnedIndex;        // the same, as the API has it; the held one if they ever differ
-      int secs = v["step"]["pinSecondsLeft"] | -1;  // null: not known
-      live.stepPinSeconds = secs < 0 ? -1 : secs;
+      // the held step, one of the labels: pinnedIndex, else index (the same, as the API has it); neither is a step
+      // the chips have: not held
+      auto isStep = [&](int i) { return i >= 0 && i < (int)live.stepLabels.size(); };
+      int held = v["step"]["pinnedIndex"] | -1;
+      if (!isStep(held)) held = isStep(live.stepIndex) ? live.stepIndex : -1;
+      if (held < 0) {
+        live.stepPinned = false;
+      } else {
+        live.stepPinnedIndex = live.stepIndex = held;
+        int secs = v["step"]["pinSecondsLeft"] | -1;  // null: not known
+        live.stepPinSeconds = secs < 0 ? -1 : secs;
+      }
     }
   }
   for (JsonVariantConst led : doc["leds"].as<JsonArrayConst>()) {

@@ -47,12 +47,13 @@ buttons: **Chart**, **Airports**, and the **logo**.
 - The chips are buttons, the forecast time picker: tap **+3h**, **+6h** or **+12h** and the Chart holds every pixel at
   that time instead of stepping (the Map page, the Cockpit and the Micro too). The held chip turns yellow with dark
   text, and the caption over the visualizer's name counts down to when the Chart steps by itself again ("BACK TO AUTO
-  IN 12:34"; how long is the Chart's **Hold a picked step**, 15 minutes to start with). Tap **Now** to let it step
+  12:34"; how long is the Chart's **Hold a picked step**, 15 minutes to start with). Tap **Now** to let it step
   again, starting over at Now; tap the held chip again to start its time over. Auto-rotate waits while a step is held,
   and picking another visualizer lets go of it. A tap shows at once; if the Chart refuses it (the visualizer changed
-  meanwhile) or doesn't answer, a message says "Couldn't pick +6h" and the chips show the Chart's step again. Holding
-  a step needs a Chart with the time picker (newer than 26.11.26); with an older one the chips only show the step,
-  and a tap says "Update the Chart to pick a time".
+  meanwhile) or doesn't answer, a message says "Couldn't pick +6h" and the chips show the Chart's step again. While
+  the Chart is offline a held step shows as an ordinary lit chip, with no count. Holding a step needs a Chart with the
+  time picker (newer than 26.11.26); with an older one the chips only show the step, and a tap says "Update the Chart
+  to pick a time".
 - The legend, showing only the entries the Chart is showing now: if every
   airport is VFR, just VFR (plus lightning or missing reports, if any). It
   appears once the Chart has switched, never unfiltered.

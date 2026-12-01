@@ -423,7 +423,8 @@ void markPicked(int index);
 void say(const std::string& text);
 
 // The caption over the visualizer's name: VISUALIZER, or while a forecast step is held how long it still is
-// ("BACK TO AUTO IN 12:34", shorter where that doesn't fit). Counted down from the last poll's pinSecondsLeft.
+// ("BACK TO AUTO 12:34": one wording, which fits at 120:00 too, so it doesn't change with the digits' widths).
+// Counted down from the last poll's pinSecondsLeft.
 void showCaption(int secondsLeft) {
   static bool counting = false;  // the caption is the count (yellow), not VISUALIZER: its color changed only then
   if (secondsLeft < 0) {
@@ -432,13 +433,7 @@ void showCaption(int secondsLeft) {
     counting = false;
     return;
   }
-  std::string clock = step_pick::clock(secondsLeft);
-  std::string text = "BACK TO AUTO IN " + clock;
-  const lv_font_t* font = lv_obj_get_style_text_font(visCaption, LV_PART_MAIN);
-  // the button's width less the grid icon at its top right (9 px into it; as much on the left, as it's centred)
-  int32_t room = lv_obj_get_content_width(lv_obj_get_parent(visCaption)) - 18;
-  if (lv_text_get_width(text.c_str(), text.size(), font, 0) > room) text = "BACK TO AUTO " + clock;
-  setText(visCaption, text);
+  setText(visCaption, "BACK TO AUTO " + step_pick::clock(secondsLeft));
   if (!counting) lv_obj_set_style_text_color(visCaption, hex(kHeld), 0);
   counting = true;
 }
@@ -446,11 +441,17 @@ void showCaption(int secondsLeft) {
 bool stepsShown() { return live.valid && !live.stepLabels.empty() && live.activeIndex == shownIndex; }
 
 // A stepping visualizer's steps in a row under its name, the one on now lit and a held one yellow (a tap shows at
-// once, till the Chart has it); the row is gone for any other
+// once, till the Chart has it); the row is gone for any other. Offline (the last answer is stale) a held step is
+// shown lit, as any step, with no count: a count stuck at 0:00 would say it's still held.
 void showSteps() {
   size_t n = std::min<size_t>(live.stepLabels.size(), kMaxSteps);
   bool stepping = stepsShown();
   step_pick::Shown shown = stepPick.shown(live, millis());
+  if (!conn.online && shown.held >= 0) {
+    shown.lit = shown.held;
+    shown.held = -1;
+    shown.secondsLeft = -1;
+  }
   showHidden(stepRow, stepping);
   for (int i = 0; i < kMaxSteps; i++) {
     bool used = stepping && i < (int)n;
@@ -2823,7 +2824,10 @@ static void setQuiet(bool quiet) {
 
 void ui_tick() {
   bool chime = client->takeChime();  // before getLive(): the answer that reached the Chart is in it by now
-  if (client->getConnection(conn, connRev)) showConnection();
+  if (client->getConnection(conn, connRev)) {
+    showConnection();
+    showSteps();  // a held step's yellow and count only while online
+  }
   bool setup = wifi_setup_active();
   if (setup) setQuiet(false);  // the setup screen is never dim or muted, nor does a stale quiet outlive it
   if (setup && !setupScr && !updScr) showSetupScreen();

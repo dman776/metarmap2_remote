@@ -101,7 +101,8 @@ class Pick {
     if (state_ != State::None) {
       if (index_ > 0) {
         s.held = index_;
-        // a tap on the step held already starts its time again: the count shows from the next poll
+        // a tap on the step held already starts its time again: its old count shows till the Chart's new one
+        if (live.stepPinned && live.stepIndex == index_) s.secondsLeft = secondsLeft(live, now);
       } else {
         s.lit = 0;  // Now: stepping again, from Now
       }

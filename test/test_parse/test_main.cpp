@@ -205,6 +205,22 @@ void test_live_step_pinned() {
   TEST_ASSERT_EQUAL_INT(0, live.stepIndex);
   TEST_ASSERT_EQUAL_INT(-1, live.stepPinSeconds);
 
+  // pinnedIndex not one of the steps: index stands for it; neither one: not held
+  const char* outside = R"({"visualizer": {"active": 13, "step": {"labels": ["Now", "+3h", "+6h", "+12h"],
+      "index": 1, "pinned": true, "pinnedIndex": 7, "pinSecondsLeft": 60}}, "leds": []})";
+  live = parseLive(filtered(outside, liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_TRUE(live.stepPinned);
+  TEST_ASSERT_EQUAL_INT(1, live.stepPinnedIndex);
+  TEST_ASSERT_EQUAL_INT(1, live.stepIndex);
+  TEST_ASSERT_EQUAL_INT(60, live.stepPinSeconds);
+  const char* neither = R"({"visualizer": {"active": 13, "step": {"labels": ["Now", "+3h", "+6h", "+12h"],
+      "index": 4, "pinned": true, "pinnedIndex": -1, "pinSecondsLeft": 60}}, "leds": []})";
+  live = parseLive(filtered(neither, liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_TRUE(live.hasStepPin);
+  TEST_ASSERT_FALSE(live.stepPinned);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinnedIndex);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinSeconds);
+
   // no steps (step null): nothing held, nothing to tap
   live = parseLive(
       filtered(R"({"visualizer": {"active": 0, "step": null}, "leds": []})", liveFilter).as<JsonVariantConst>());
