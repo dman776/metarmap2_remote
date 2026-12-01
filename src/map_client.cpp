@@ -9,6 +9,7 @@
 #include "net_client.h"
 #include "skips.h"
 #include "spiram.h"
+#include "step_pick.h"
 
 namespace {
 
@@ -175,6 +176,29 @@ uint32_t MapClient::requestSkip(const std::string& id, bool skip) {
   return 0;
 }
 
+uint32_t MapClient::requestStep(int index) {
+  Cmd cmd{};
+  cmd.stepOn = true;
+  cmd.step = (uint8_t)index;
+  if (++stepSeq_ == 0) stepSeq_ = 1;  // never 0, wrapping round: 0 is "not queued"
+  cmd.stepSeq = stepSeq_;
+  cmd.queuedAt = millis();
+  if (xQueueSend(queue_, &cmd, 0) == pdTRUE) return cmd.stepSeq;
+  LOGF("map: command queue full, dropped step %d\n", index);
+  return 0;
+}
+
+bool MapClient::getStep(StepAnswer& out, uint32_t& rev) {
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  bool changed = rev != stepRev_;
+  if (changed) {
+    out = step_;
+    rev = stepRev_;
+  }
+  xSemaphoreGive(mutex_);
+  return changed;
+}
+
 bool MapClient::getSkip(SkipAnswer& out, uint32_t& rev) {
   xSemaphoreTake(mutex_, portMAX_DELAY);
   bool changed = rev != skipRev_;
@@ -270,6 +294,9 @@ void MapClient::run() {
       } else if (cmd.skipId[0]) {
         sendSkip(cmd);
         lastLive = 0;  // the marks from the Chart now
+      } else if (cmd.stepOn) {
+        sendStep(cmd);
+        lastLive = 0;  // the step chips from the Chart now
       } else if (grace_.missing()) {
         LOGF("map: %s not sent: the Chart isn't answering\n", cmd.path);
       } else {
@@ -304,7 +331,7 @@ void MapClient::run() {
 }
 
 int MapClient::request(const char* path, uint32_t timeoutMs, WiFiClient& tcp, ClientSource& src, long* length,
-                       std::string* etag) {
+                       std::string* etag, const std::string* jsonBody) {
   if (length) *length = -1;
   if (etag) etag->clear();
   // By the name, or by the IP it was last at while the name doesn't resolve (map_route.h)
@@ -324,8 +351,14 @@ int MapClient::request(const char* path, uint32_t timeoutMs, WiFiClient& tcp, Cl
   publishRoute();
   tcp.setTimeout(kConnectMs / 1000);  // sending the request
   // HTTP/1.0: no chunked encoding, so the body can be streamed; the Chart closes it after the answer
-  std::string request = std::string("GET ") + path + " HTTP/1.0\r\nHost: " + route_.host() + ":" +
-                        std::to_string(port_) + "\r\nUser-Agent: metarmap-remote\r\nConnection: close\r\n\r\n";
+  std::string request = std::string(jsonBody ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: " + route_.host() + ":" +
+                        std::to_string(port_) + "\r\nUser-Agent: metarmap-remote\r\nConnection: close\r\n";
+  if (jsonBody) {
+    request += "Content-Type: application/json\r\nContent-Length: " + std::to_string(jsonBody->size()) + "\r\n\r\n";
+    request += *jsonBody;
+  } else {
+    request += "\r\n";
+  }
   if (tcp.write(reinterpret_cast<const uint8_t*>(request.data()), request.size()) != request.size()) {
     tcp.stop();
     return HTTPC_ERROR_SEND_HEADER_FAILED;
@@ -358,14 +391,15 @@ int MapClient::request(const char* path, uint32_t timeoutMs, WiFiClient& tcp, Cl
 // A GET to the Chart, its JSON into `doc`. Not HTTPClient: its header lines and deserializeJson() on its stream read
 // with Stream's timed reads, which spin on core 0 while the Chart is slow (the watchdog restarts the board at 5 s).
 // The status code, or HTTPClient's negative codes for what went wrong.
-int MapClient::get(const char* path, uint32_t timeoutMs, JsonDocument* doc, JsonDocument* filter, bool errorBody) {
+int MapClient::get(const char* path, uint32_t timeoutMs, JsonDocument* doc, JsonDocument* filter, bool errorBody,
+                   const std::string* jsonBody) {
   WiFiClient tcp;
   ClientSource src(tcp);
-  int code = request(path, timeoutMs, tcp, src);
+  int code = request(path, timeoutMs, tcp, src, nullptr, nullptr, jsonBody);
   if (code < 0) return code;
   PatientReader body(src, timeoutMs);
-  if (doc && code == HTTP_CODE_BAD_REQUEST && errorBody) {
-    // a 400's reason, if it has one: no JSON is still a 400
+  if (doc && code >= HTTP_CODE_BAD_REQUEST && code < HTTP_CODE_INTERNAL_SERVER_ERROR && errorBody) {
+    // a 4xx's reason (a 400's, a 409's), if it has one: no JSON (an older Chart's 404) is still that code
     if (deserializeJson(*doc, body)) doc->clear();
   } else if (code == HTTP_CODE_OK && doc) {
     DeserializationError err =
@@ -545,6 +579,36 @@ void MapClient::sendSkip(const Cmd& cmd) {
   }
   skip_ = std::move(a);
   skipRev_++;
+  xSemaphoreGive(mutex_);
+}
+
+void MapClient::sendStep(const Cmd& cmd) {
+  StepAnswer a;
+  if (millis() - cmd.queuedAt >= step_pick::kQueuedMs) {
+    // it waited out a Wi-Fi outage or slow requests: done now it would surprise; answered as failed, not sent
+    LOGF("map: step %u waited %u s, dropped\n", (unsigned)cmd.step, (unsigned)((millis() - cmd.queuedAt) / 1000));
+    a.httpCode = kNotSent;
+  } else if (grace_.missing()) {  // answered as failed (the chips go back to the Chart's), as one that waited too long
+    LOGF("map: step %u not sent: the Chart isn't answering\n", (unsigned)cmd.step);
+    a.httpCode = kNotSent;
+  } else {
+    JsonDocument doc(spiram());  // {"ok", "step"} or {"error", "reason"}: small
+    std::string body = stepBody(cmd.step);
+    int code = get("/api/forecast-step", kTimeoutMs, &doc, nullptr, true, &body);
+    a = parseStepAnswer(doc.as<JsonVariantConst>(), code);
+    LOGF("map: /api/forecast-step %u -> %d%s%s\n", (unsigned)cmd.step, code, a.reason.empty() ? "" : " ",
+         a.reason.c_str());
+  }
+  a.seq = cmd.stepSeq;
+  a.index = cmd.step;
+
+  xSemaphoreTake(mutex_, portMAX_DELAY);
+  if (pending_) {  // the old Chart's (the tap shows the Chart's step again when no answer comes)
+    xSemaphoreGive(mutex_);
+    return;
+  }
+  step_ = std::move(a);
+  stepRev_++;
   xSemaphoreGive(mutex_);
 }
 

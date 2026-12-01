@@ -44,6 +44,15 @@ buttons: **Chart**, **Airports**, and the **logo**.
 - **Flight Category Forecast** and **Precipitation Forecast** step every airport through Now, +3h, +6h and +12h, so a
   row of four chips under the name shows which step the Chart is on, the current one lit. The row only appears for a visualizer that steps
   (needs a Chart newer than 26.11.08); with an older one it's left out.
+- The chips are buttons, the forecast time picker: tap **+3h**, **+6h** or **+12h** and the Chart holds every pixel at
+  that time instead of stepping (the Map page, the Cockpit and the Micro too). The held chip turns yellow with dark
+  text, and the caption over the visualizer's name counts down to when the Chart steps by itself again ("BACK TO AUTO
+  IN 12:34"; how long is the Chart's **Hold a picked step**, 15 minutes to start with). Tap **Now** to let it step
+  again, starting over at Now; tap the held chip again to start its time over. Auto-rotate waits while a step is held,
+  and picking another visualizer lets go of it. A tap shows at once; if the Chart refuses it (the visualizer changed
+  meanwhile) or doesn't answer, a message says "Couldn't pick +6h" and the chips show the Chart's step again. Holding
+  a step needs a Chart with the time picker (newer than 26.11.26); with an older one the chips only show the step,
+  and a tap says "Update the Chart to pick a time".
 - The legend, showing only the entries the Chart is showing now: if every
   airport is VFR, just VFR (plus lightning or missing reports, if any). It
   appears once the Chart has switched, never unfiltered.
@@ -519,7 +528,7 @@ just its name, address, port, version and `/api/status`: no login.
 
 The Copilot only uses the Chart's endpoints that need no login: `/api/live`,
 `/api/status`, `/visualizer/...`, `/brightness/...`, `/locate/...`, and
-`/api/speak/...` and `/api/atis/...` for the spoken weather. It doesn't know
+`/api/speak/...` and `/api/atis/...` for the spoken weather, and `POST /api/forecast-step` for the step chips. It doesn't know
 the Chart's username and password and can't change its saved configuration,
 except the two auto-rotate settings those endpoints save: whether it's on
 (`/visualizer/auto_rotate/on`, `/off`) and which visualizers it skips
@@ -569,6 +578,14 @@ command has a number its answer carries back, so an answer ends its own hold
 and the marks of holds still waiting stay on top of the Chart's list
 (`src/skips.cpp`, unit tested). A skip still queued after 20 s (a Wi-Fi outage)
 is answered as failed instead of sent.
+
+A tap on a step chip is a `POST /api/forecast-step` with `{"index": n}` (`Content-Type: application/json`; 0 is Now),
+queued the same way and numbered like a skip. The tapped chip shows at once and stays so until the Chart has answered
+and a poll from after the answer has come; then `/api/live`'s `visualizer.step` (`pinned`, `pinnedIndex`,
+`pinSecondsLeft`) is the truth again. A refusal (`400` `invalid`, `409` `no_steps`), no answer within 30 s, or a tap
+still queued after 20 s puts the chips back to the Chart's step with a message (`src/step_pick.h`, unit tested). The
+countdown is worked out from the last poll's `pinSecondsLeft` and when it arrived, on the screen's quarter-second
+tick.
 
 Firmware updates use the board's two firmware slots: the new firmware goes
 into the spare one while the running one carries on, and the board switches
@@ -660,6 +677,7 @@ for the endpoints.
 | `src/legend.cpp` | Which legend entries the Chart is showing |
 | `src/pages.cpp` | The Airports panel's pages: alphabetical order, the page strip |
 | `src/skips.cpp` | The picker's skip marks: holds waiting for the Chart's answer, and what to say |
+| `src/step_pick.h` | The step chips' taps: what they show till the Chart has them, what to say, the held step's countdown |
 | `src/icon_store.cpp` | Visualizer icons from the Chart: the saved file's format, the backoff, which to fetch, one at a time (host tested) |
 | `src/icon_store_fs.cpp` | Their files on LittleFS and the images LVGL draws them from |
 | `src/map_state.h` | The Chart's state as the Copilot knows it |

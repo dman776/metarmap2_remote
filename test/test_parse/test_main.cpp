@@ -156,6 +156,99 @@ void test_live_step() {
   TEST_ASSERT_EQUAL_INT(-1, live.stepIndex);
 }
 
+// The forecast time picker's hold: pinned, pinnedIndex, pinSecondsLeft
+void test_live_step_pinned() {
+  const char* held = R"({"visualizer": {"active": 13, "step": {"labels": ["Now", "+3h", "+6h", "+12h"],
+      "index": 2, "prefix": "PF", "pinned": true, "pinnedIndex": 2, "pinSecondsLeft": 754}}, "leds": []})";
+  MapLive live = parseLive(filtered(held, liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_TRUE(live.hasStepPin);
+  TEST_ASSERT_TRUE(live.stepPinned);
+  TEST_ASSERT_EQUAL_INT(2, live.stepIndex);
+  TEST_ASSERT_EQUAL_INT(2, live.stepPinnedIndex);
+  TEST_ASSERT_EQUAL_INT(754, live.stepPinSeconds);
+
+  // not held: the nulls
+  const char* stepping = R"({"visualizer": {"active": 13, "step": {"labels": ["Now", "+3h", "+6h", "+12h"],
+      "index": 1, "prefix": "FC", "pinned": false, "pinnedIndex": null, "pinSecondsLeft": null}}, "leds": []})";
+  live = parseLive(filtered(stepping, liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_TRUE(live.hasStepPin);
+  TEST_ASSERT_FALSE(live.stepPinned);
+  TEST_ASSERT_EQUAL_INT(1, live.stepIndex);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinnedIndex);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinSeconds);
+
+  // held, but the index and the seconds left null: the index stands for the held step, the time isn't known
+  const char* nulls = R"({"visualizer": {"active": 13, "step": {"labels": ["Now", "+3h", "+6h", "+12h"],
+      "index": 3, "pinned": true, "pinnedIndex": null, "pinSecondsLeft": null}}, "leds": []})";
+  live = parseLive(filtered(nulls, liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_TRUE(live.stepPinned);
+  TEST_ASSERT_EQUAL_INT(3, live.stepIndex);
+  TEST_ASSERT_EQUAL_INT(3, live.stepPinnedIndex);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinSeconds);
+
+  // a Chart before the time picker: the steps without pinned; nothing held, and it doesn't say
+  const char* older = R"({"visualizer": {"active": 13, "step": {"labels": ["Now", "+3h", "+6h", "+12h"],
+      "index": 2, "prefix": "FC"}}, "leds": []})";
+  live = parseLive(filtered(older, liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_FALSE(live.hasStepPin);
+  TEST_ASSERT_FALSE(live.stepPinned);
+  TEST_ASSERT_EQUAL_INT(2, live.stepIndex);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinnedIndex);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinSeconds);
+
+  // pinned null, or not a bool: not held, and not said
+  const char* odd = R"({"visualizer": {"active": 13, "step": {"labels": ["Now", "+3h"], "index": 0,
+      "pinned": null, "pinnedIndex": 1, "pinSecondsLeft": 30}}, "leds": []})";
+  live = parseLive(filtered(odd, liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_FALSE(live.hasStepPin);
+  TEST_ASSERT_FALSE(live.stepPinned);
+  TEST_ASSERT_EQUAL_INT(0, live.stepIndex);
+  TEST_ASSERT_EQUAL_INT(-1, live.stepPinSeconds);
+
+  // no steps (step null): nothing held, nothing to tap
+  live = parseLive(
+      filtered(R"({"visualizer": {"active": 0, "step": null}, "leds": []})", liveFilter).as<JsonVariantConst>());
+  TEST_ASSERT_FALSE(live.hasStepPin);
+  TEST_ASSERT_FALSE(live.stepPinned);
+}
+
+// POST /api/forecast-step's answers, and its body
+void test_step_answer() {
+  JsonDocument doc;
+  deserializeJson(doc, R"({"ok": true, "step": {"labels": ["Now", "+3h", "+6h", "+12h"], "index": 2,
+      "pinned": true, "pinnedIndex": 2, "pinSecondsLeft": 900}})");
+  StepAnswer a = parseStepAnswer(doc.as<JsonVariantConst>(), 200);
+  TEST_ASSERT_TRUE(a.ok);
+  TEST_ASSERT_EQUAL_INT(200, a.httpCode);
+  TEST_ASSERT_EQUAL_STRING("", a.reason.c_str());
+
+  deserializeJson(doc, R"({"error": "The visualizer running has no steps", "reason": "no_steps"})");
+  a = parseStepAnswer(doc.as<JsonVariantConst>(), 409);
+  TEST_ASSERT_FALSE(a.ok);
+  TEST_ASSERT_EQUAL_INT(409, a.httpCode);
+  TEST_ASSERT_EQUAL_STRING("no_steps", a.reason.c_str());
+
+  deserializeJson(doc, R"({"error": "Bad index", "reason": "invalid"})");
+  a = parseStepAnswer(doc.as<JsonVariantConst>(), 400);
+  TEST_ASSERT_FALSE(a.ok);
+  TEST_ASSERT_EQUAL_STRING("invalid", a.reason.c_str());
+
+  // no JSON (an older Chart's 404, no answer): not ok, no reason
+  doc.clear();
+  a = parseStepAnswer(doc.as<JsonVariantConst>(), 404);
+  TEST_ASSERT_FALSE(a.ok);
+  TEST_ASSERT_EQUAL_STRING("", a.reason.c_str());
+  TEST_ASSERT_FALSE(parseStepAnswer(doc.as<JsonVariantConst>(), -1).ok);
+  // a 200 that doesn't say ok isn't the answer
+  deserializeJson(doc, R"({"step": null})");
+  TEST_ASSERT_FALSE(parseStepAnswer(doc.as<JsonVariantConst>(), 200).ok);
+
+  TEST_ASSERT_EQUAL_STRING("{\"index\": 0}", stepBody(0).c_str());
+  TEST_ASSERT_EQUAL_STRING("{\"index\": 3}", stepBody(3).c_str());
+  deserializeJson(doc, stepBody(2));
+  TEST_ASSERT_EQUAL_INT(2, doc["index"].as<int>());
+}
+
 void test_live_without_legend_in_use() {
   // An older map doesn't send it; a whole-strip effect sends null.
   TEST_ASSERT_FALSE(parseLive(filtered(kLiveJson, liveFilter).as<JsonVariantConst>()).hasLegendInUse);
@@ -428,6 +521,8 @@ int main() {
   RUN_TEST(test_atis_line_at);
   RUN_TEST(test_live_legend_in_use);
   RUN_TEST(test_live_step);
+  RUN_TEST(test_live_step_pinned);
+  RUN_TEST(test_step_answer);
   RUN_TEST(test_live_without_legend_in_use);
   RUN_TEST(test_live_filter_drops_the_rest);
   RUN_TEST(test_status);
