@@ -25,6 +25,7 @@
 #include "remote_web.h"
 #include "settings.h"
 #include "skips.h"
+#include "step_pick.h"
 #include "stream.h"
 #include "timing.h"
 #include "updater.h"
@@ -58,6 +59,8 @@ constexpr uint32_t kNone = 0x5b6b7e;
 constexpr uint32_t kEffect = 0x5d4a7a;  // the border of a whole-strip visualizer (Rainbow, Chase) in the picker
 constexpr uint32_t kStar = 0xffd400;    // the update star
 constexpr uint32_t kStarSoft = 0x2a2500;
+// a held forecast step: the web pages' yellow (rgb(255, 210, 125)), with dark text on it
+constexpr uint32_t kHeld = 0xffd27d;
 
 // The screen: the rail at the left (LEDs, Airports, the logo), the panel beside it.
 constexpr int kW = 320, kH = 240;
@@ -97,7 +100,10 @@ MapLive live;
 Connection conn;
 uint32_t statusRev = 0, liveRev = 0, connRev = 0;
 
-lv_style_t stCard, stBtn, stLit, stRail, stRailOn, stTile, stPressed, stDisabled;
+lv_style_t stCard, stBtn, stLit, stHeld, stRail, stRailOn, stTile, stPressed, stDisabled;
+
+// A held forecast step's chip: LV_STATE_USER_1 (a higher state than checked or pressed, so its style wins over theirs)
+constexpr lv_state_t kStateHeld = LV_STATE_USER_1;
 
 lv_obj_t* remoteScreen = nullptr;
 TaskHandle_t uiTask = nullptr;  // the task LVGL runs on (ui_init()'s; setup() and loop() share it), for remote control
@@ -142,6 +148,12 @@ void initStyles() {
   lv_style_set_bg_color(&stLit, hex(kAccentSoft));
   lv_style_set_border_color(&stLit, hex(kAccent));
   lv_style_set_text_color(&stLit, hex(kAccent));
+
+  // a held forecast step: filled yellow with dark text, unlike the lit (outlined) one the Chart steps through
+  lv_style_init(&stHeld);
+  lv_style_set_bg_color(&stHeld, hex(kHeld));
+  lv_style_set_border_color(&stHeld, hex(kHeld));
+  lv_style_set_text_color(&stHeld, hex(kBg));
 
   lv_style_init(&stRail);
   lv_style_set_radius(&stRail, 10);
@@ -304,9 +316,14 @@ std::vector<bool> legendInUse();
 
 // ---- the LEDs panel: the visualizer (◀ name ▶; the name opens the picker), its legend, Auto and LED --------------
 
-lv_obj_t *visName, *legendBox;
+lv_obj_t *visCaption, *visName, *legendBox;
 constexpr int kMaxSteps = 4;
-lv_obj_t *stepRow, *stepChip[kMaxSteps];  // a stepping visualizer's steps (Flight Category Forecast), the one on lit
+// a stepping visualizer's steps (Flight Category Forecast): the one on lit, a held one yellow; a tap holds that step
+// (Now: back to stepping from Now)
+lv_obj_t *stepRow, *stepChip[kMaxSteps];
+step_pick::Pick stepPick;  // a tap on a chip, shown till the Chart has it (step_pick.h)
+StepAnswer stepAnswer;
+uint32_t stepRev = 0;
 lv_obj_t *autoBtn, *autoIcon, *autoLabel, *ledBtn, *ledIcon, *ledLabel;
 int shownIndex = -1;           // the visualizer on screen
 std::vector<bool> legendUsed;  // the legend entries on screen
@@ -403,19 +420,96 @@ void showLegend() {
 }
 
 void markPicked(int index);
+void say(const std::string& text);
 
-// A stepping visualizer's steps in a row under its name, the one on now lit; the row is gone for any other
+// The caption over the visualizer's name: VISUALIZER, or while a forecast step is held how long it still is
+// ("BACK TO AUTO 12:34": one wording, which fits at 120:00 too, so it doesn't change with the digits' widths).
+// Counted down from the last poll's pinSecondsLeft.
+void showCaption(int secondsLeft) {
+  static bool counting = false;  // the caption is the count (yellow), not VISUALIZER: its color changed only then
+  if (secondsLeft < 0) {
+    setText(visCaption, "VISUALIZER");
+    if (counting) lv_obj_set_style_text_color(visCaption, hex(kMuted), 0);
+    counting = false;
+    return;
+  }
+  setText(visCaption, "BACK TO AUTO " + step_pick::clock(secondsLeft));
+  if (!counting) lv_obj_set_style_text_color(visCaption, hex(kHeld), 0);
+  counting = true;
+}
+
+bool stepsShown() { return live.valid && !live.stepLabels.empty() && live.activeIndex == shownIndex; }
+
+// A stepping visualizer's steps in a row under its name, the one on now lit and a held one yellow (a tap shows at
+// once, till the Chart has it); the row is gone for any other. Offline (the last answer is stale) a held step is
+// shown lit, as any step, with no count: a count stuck at 0:00 would say it's still held.
 void showSteps() {
   size_t n = std::min<size_t>(live.stepLabels.size(), kMaxSteps);
-  bool stepping = live.valid && n > 0 && live.activeIndex == shownIndex;
+  bool stepping = stepsShown();
+  step_pick::Shown shown = stepPick.shown(live, millis());
+  if (!conn.online && shown.held >= 0) {
+    shown.lit = shown.held;
+    shown.held = -1;
+    shown.secondsLeft = -1;
+  }
   showHidden(stepRow, stepping);
   for (int i = 0; i < kMaxSteps; i++) {
     bool used = stepping && i < (int)n;
     showHidden(stepChip[i], used);
     if (!used) continue;
     setText(lv_obj_get_child(stepChip[i], 0), live.stepLabels[i]);
-    setChecked(stepChip[i], i == live.stepIndex);
+    setChecked(stepChip[i], i == shown.lit);
+    if (i == shown.held) {
+      lv_obj_add_state(stepChip[i], kStateHeld);
+    } else {
+      lv_obj_remove_state(stepChip[i], kStateHeld);
+    }
   }
+  showCaption(stepping && shown.held >= 0 ? shown.secondsLeft : -1);
+}
+
+// The held step's countdown between polls, and a tap whose answer never came given up (ui_tick()'s quarter-second
+// tick, no timer of its own)
+void tickSteps() {
+  bool waited = stepPick.waiting();
+  stepPick.expire(millis());
+  if (waited || live.stepPinned) showSteps();
+}
+
+std::string stepName(int index) {
+  return index >= 0 && index < (int)live.stepLabels.size() ? live.stepLabels[index] : "the step";
+}
+
+// A tap on a chip: +3h, +6h or +12h holds the Chart there, Now lets it step by itself again from Now
+void onStepChip(lv_event_t* e) {
+  int index = (int)(intptr_t)lv_event_get_user_data(e);
+  if (!stepsShown() || index >= (int)live.stepLabels.size()) return;
+  if (step_pick::tap(live) == step_pick::Tap::OldChart) {
+    say("Update the Chart to pick a time");
+    return;
+  }
+  uint32_t seq = client->requestStep(index);
+  if (!seq) {  // not queued: nothing to wait for, nothing shown
+    say("Couldn't pick " + stepName(index));
+    return;
+  }
+  stepPick.asked(seq, index, millis());
+  showSteps();
+}
+
+// The Chart's answer to a tap: a problem says so, and the chips go back to what the Chart says
+void showStepAnswer() {
+  switch (stepPick.answered(stepAnswer)) {
+    case step_pick::Said::Nothing:
+      break;
+    case step_pick::Said::Failed:
+      say("Couldn't pick " + stepName(stepAnswer.index));
+      break;
+    case step_pick::Said::OldChart:
+      say("Update the Chart to pick a time");
+      break;
+  }
+  showSteps();
 }
 
 void showVisualizer(int index) {
@@ -551,7 +645,7 @@ void buildLedsPanel(lv_obj_t* p) {
       lv_obj_set_flex_grow(b, 1);
       lv_obj_set_style_pad_row(b, 2, 0);
       lv_obj_set_style_pad_hor(b, 4, 0);
-      label(b, "VISUALIZER", &lv_font_montserrat_10, kMuted);
+      visCaption = label(b, "VISUALIZER", &lv_font_montserrat_10, kMuted);
       visName = label(b, "", &lv_font_montserrat_16, kAccent);
       lv_obj_set_width(visName, LV_PCT(100));
       lv_obj_set_style_text_align(visName, LV_TEXT_ALIGN_CENTER, 0);
@@ -568,15 +662,17 @@ void buildLedsPanel(lv_obj_t* p) {
     }
   }
 
-  // a stepping visualizer's steps (Flight Category Forecast): Now, +3h, +6h, +12h; hidden for the others
+  // a stepping visualizer's steps (Flight Category Forecast): Now, +3h, +6h, +12h; hidden for the others. A tap
+  // holds that step; 30 px tall, as small as a tap target here gets (the legend under it gives up the room)
   stepRow = box(p, LV_FLEX_FLOW_ROW);
-  lv_obj_set_size(stepRow, LV_PCT(100), 24);
+  lv_obj_set_size(stepRow, LV_PCT(100), 30);
   lv_obj_set_style_pad_column(stepRow, 4, 0);
   lv_obj_add_flag(stepRow, LV_OBJ_FLAG_HIDDEN);
   for (int i = 0; i < kMaxSteps; i++) {
     stepChip[i] = button(stepRow, &stBtn);
     lv_obj_add_style(stepChip[i], &stLit, LV_STATE_CHECKED);
-    lv_obj_remove_flag(stepChip[i], LV_OBJ_FLAG_CLICKABLE);  // it only says where the Chart is
+    lv_obj_add_style(stepChip[i], &stHeld, kStateHeld);
+    lv_obj_add_event_cb(stepChip[i], onStepChip, LV_EVENT_CLICKED, (void*)(intptr_t)i);
     lv_obj_set_height(stepChip[i], LV_PCT(100));
     lv_obj_set_flex_grow(stepChip[i], 1);
     lv_obj_set_flex_flow(stepChip[i], LV_FLEX_FLOW_COLUMN);
@@ -2728,7 +2824,10 @@ static void setQuiet(bool quiet) {
 
 void ui_tick() {
   bool chime = client->takeChime();  // before getLive(): the answer that reached the Chart is in it by now
-  if (client->getConnection(conn, connRev)) showConnection();
+  if (client->getConnection(conn, connRev)) {
+    showConnection();
+    showSteps();  // a held step's yellow and count only while online
+  }
   bool setup = wifi_setup_active();
   if (setup) setQuiet(false);  // the setup screen is never dim or muted, nor does a stale quiet outlive it
   if (setup && !setupScr && !updScr) showSetupScreen();
@@ -2782,6 +2881,7 @@ void ui_tick() {
     showSkips();
     showBrightness();
     showStations();
+    stepPick.polled();  // after a tap's answer, the Chart's step again
     showSteps();
     if (legendInUse() != legendUsed) showLegend();
   }
@@ -2790,12 +2890,14 @@ void ui_tick() {
   // after /api/live, so its answer wins over a poll from before it
   if (client->getSkip(skipAnswer, skipRev)) showSkipAnswer();
   expireSkips();
+  if (client->getStep(stepAnswer, stepRev)) showStepAnswer();
   if (client->getIcons(iconsIn, iconsRev)) showIcons();
 
   static uint32_t lastTick = 0, lastIconAsk = 0;
   if (millis() - lastTick >= 250) {
     lastTick = millis();
     tickClock();
+    tickSteps();
   }
   // a backoff over, the Chart back online, an answer that never came: asked again now and then
   if (millis() - lastIconAsk >= 5000) {

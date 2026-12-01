@@ -58,6 +58,13 @@ class MapClient {
   uint32_t requestSkip(const std::string& id, bool skip);
   bool getSkip(SkipAnswer& out, uint32_t& rev);
 
+  // Hold a forecast visualizer at step `index` (1-3: +3h, +6h, +12h), or let it step by itself again from Now (0):
+  // POST /api/forecast-step (no login), in the background; getStep() has the answer then (the last one), with the
+  // number this returned, and /api/live is polled again right after it. 0 if it couldn't be queued. Every queued one
+  // is answered: one still queued after step_pick::kQueuedMs isn't sent, and its answer is a failure.
+  uint32_t requestStep(int index);
+  bool getStep(StepAnswer& out, uint32_t& rev);
+
   // An airport's ATIS line by line (/api/atis/<code>/lines), fetched in the background; getAtis() has it then
   // (valid false if the map couldn't give it).
   void requestAtis(const std::string& code);
@@ -94,28 +101,34 @@ class MapClient {
     char icon[icon_store::kNameMax + 1];      // a visualizer icon to fetch, instead of a command
     char iconRev[icon_store::kRevChars + 1];  // its iconRev ("" for none)
     bool skipOn;
-    uint32_t skipSeq;   // its number, for its answer
+    uint32_t skipSeq;  // its number, for its answer
+    bool stepOn;       // a forecast step to pick (step), instead of a command
+    uint8_t step;
+    uint32_t stepSeq;   // its number, for its answer
     uint32_t queuedAt;  // millis() when it was queued
   };
 
   static void taskEntry(void* self);
   void run();
-  // GET path; with doc, its JSON (through filter, if any) when it's a 200, or a 400 too with errorBody
-  int get(const char* path, uint32_t timeoutMs, JsonDocument* doc, JsonDocument* filter, bool errorBody = false);
+  // GET path; with doc, its JSON (through filter, if any) when it's a 200, or a 4xx's too with errorBody. With
+  // jsonBody it's a POST of that JSON (Content-Type: application/json) instead.
+  int get(const char* path, uint32_t timeoutMs, JsonDocument* doc, JsonDocument* filter, bool errorBody = false,
+          const std::string* jsonBody = nullptr);
   // GET path, a binary answer of exactly `expected` bytes into `out`, all of it within `timeoutMs`: true for a 200
   // that says (Content-Length) and gives that many. `code`: the status, or a negative HTTPClient code; `etag` its
   // ETag header ("" without one)
   bool getBinary(const char* path, uint32_t timeoutMs, uint8_t* out, size_t expected, int& code, std::string& etag);
   // What get() and getBinary() share: connects (by name or IP), sends the GET and reads the status line and headers,
   // leaving `src` at the body. The status code, or a negative HTTPClient code with `tcp` closed. `length`: the
-  // Content-Length (-1 without one), `etag` the ETag, if asked for.
+  // Content-Length (-1 without one), `etag` the ETag, if asked for. With jsonBody, a POST of it instead.
   int request(const char* path, uint32_t timeoutMs, WiFiClient& tcp, ClientSource& src, long* length = nullptr,
-              std::string* etag = nullptr);
+              std::string* etag = nullptr, const std::string* jsonBody = nullptr);
   bool pollStatus();  // true once it has the Chart's /api/status
   void pollLive();
   void fetchAtis(const char* code);
   void fetchIcon(const char* name, const char* rev);
   void sendSkip(const Cmd& cmd);
+  void sendStep(const Cmd& cmd);
   void setConnection(bool wifi, bool online, int httpCode);  // offline clears conn_.missing
   void setMissing(bool missing);  // conn_.missing (online only): in the grace after a missed /api/live answer
   // A switch setMap() asked for: applied (true) between requests, on the task, which then starts over
@@ -147,6 +160,9 @@ class MapClient {
   SkipAnswer skip_;
   uint32_t skipRev_ = 0;
   uint32_t skipSeq_ = 0;  // the last skip command's number (requestSkip(), on the screen's task only)
+  StepAnswer step_;
+  uint32_t stepRev_ = 0;
+  uint32_t stepSeq_ = 0;  // the last step command's number (requestStep(), on the screen's task only)
   Connection conn_;
   bool chimeDue_ = false;                        // setConnection() reached the Chart: takeChime()
   offline_grace::Grace grace_{kOfflineGraceMs};  // failed /api/live polls while online (the task's only)

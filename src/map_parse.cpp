@@ -102,6 +102,24 @@ MapLive parseLive(JsonVariantConst doc) {
   if (v["step"]["labels"].is<JsonArrayConst>()) {
     for (JsonVariantConst label : v["step"]["labels"].as<JsonArrayConst>()) live.stepLabels.push_back(label | "");
     live.stepIndex = v["step"]["index"] | -1;
+    // A Chart before the forecast time picker leaves pinned out: nothing held, and nothing to tap
+    JsonVariantConst pinned = v["step"]["pinned"];
+    live.hasStepPin = pinned.is<bool>();
+    live.stepPinned = pinned | false;
+    if (live.stepPinned) {
+      // the held step, one of the labels: pinnedIndex, else index (the same, as the API has it); neither is a step
+      // the chips have: not held
+      auto isStep = [&](int i) { return i >= 0 && i < (int)live.stepLabels.size(); };
+      int held = v["step"]["pinnedIndex"] | -1;
+      if (!isStep(held)) held = isStep(live.stepIndex) ? live.stepIndex : -1;
+      if (held < 0) {
+        live.stepPinned = false;
+      } else {
+        live.stepPinnedIndex = live.stepIndex = held;
+        int secs = v["step"]["pinSecondsLeft"] | -1;  // null: not known
+        live.stepPinSeconds = secs < 0 ? -1 : secs;
+      }
+    }
   }
   for (JsonVariantConst led : doc["leds"].as<JsonArrayConst>()) {
     Station s;
@@ -196,6 +214,16 @@ SkipAnswer parseSkip(JsonVariantConst doc, int httpCode) {
   }
   return a;
 }
+
+StepAnswer parseStepAnswer(JsonVariantConst doc, int httpCode) {
+  StepAnswer a;
+  a.httpCode = httpCode;
+  a.reason = doc["reason"] | "";
+  a.ok = httpCode == 200 && (doc["ok"] | false);
+  return a;
+}
+
+std::string stepBody(int index) { return "{\"index\": " + std::to_string(index) + "}"; }
 
 void atisFilter(JsonDocument& filter) {
   filter.clear();

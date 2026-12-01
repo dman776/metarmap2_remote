@@ -104,6 +104,14 @@ struct MapLive {
   // ("Now", "+3h", ...) and the one on now; empty and -1 for any other visualizer (or an older map)
   std::vector<std::string> stepLabels;
   int stepIndex = -1;
+  // A step held by POST /api/forecast-step (a step chip, the Cockpit, Home Assistant): hasStepPin is false for a
+  // Chart that doesn't say (one before the forecast time picker, which has no /api/forecast-step either). While held,
+  // stepPinned is true, stepIndex and stepPinnedIndex are the held step, and stepPinSeconds is how many whole seconds
+  // (rounded up) it's still held as of rxMillis; -1 for those two when nothing is held (null) or a Chart doesn't say.
+  bool hasStepPin = false;
+  bool stepPinned = false;
+  int stepPinnedIndex = -1;
+  int stepPinSeconds = -1;
   std::vector<Station> stations;  // in LED order
   int locatePixel = -1;
   double locateAt = NAN;
@@ -120,6 +128,16 @@ struct SkipAnswer {
   bool skipped = false;
   std::vector<std::string> skip;  // the whole list after the change (ok only)
   std::string reason;             // a 400's: "unknown", "exclusive", "last", "invalid"; "" without one
+};
+
+// The answer to POST /api/forecast-step (a tap on a step chip): {"ok": true, "step": {...}} (200), or
+// {"error", "reason"} (400 "invalid", 409 "no_steps"); a Chart before the forecast time picker answers 404
+struct StepAnswer {
+  uint32_t seq = 0;    // the command's number (MapClient::requestStep()'s)
+  int index = -1;      // the step asked for
+  int httpCode = 0;    // 200, 400, 409, anything else (negative for HTTPClient errors, or not sent)
+  bool ok = false;     // a 200 that says "ok": true
+  std::string reason;  // a 400's or 409's: "invalid", "no_steps"; "" without one
 };
 
 struct Connection {
