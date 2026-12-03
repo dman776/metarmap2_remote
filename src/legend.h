@@ -47,7 +47,7 @@ struct Swatch {
 // Whether the swatch changes with time: blink, chase, pulse, flash or alternate, with a color.
 bool animated(const LegendItem& item);
 
-// The swatch `ms` milliseconds into its animation (from when it was drawn), as the Cockpit shows it:
+// The swatch at `ms` milliseconds on any steady clock (the UI uses millis()), as the Cockpit shows it:
 // - blink: on for the first half of the period, at .1 opacity for the second (steps(1));
 // - chase: the same blink at half the period;
 // - pulse: ease-in-out from `low` up to fully on at half the period and back down;

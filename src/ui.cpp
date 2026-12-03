@@ -380,8 +380,10 @@ void tickLegend(lv_timer_t*) {
 }
 
 // The legend's animated swatches (blink, chase, pulse, flash, alternate), as the Cockpit shows them
-// (legend::swatchAt()). One timer paints them; it's paused while the legend has none. showLegend() empties the list
-// as it deletes the rows, so it never holds a deleted dot.
+// (legend::swatchAt()). One timer paints them; it's paused while the legend has none, and paints nothing while
+// something covers the legend. Their phase is millis() itself, so a rebuilt legend (a new /api/status, another
+// in-use list) carries on where the old one was instead of starting over. showLegend() empties the list as it
+// deletes the rows, so it never holds a deleted dot.
 struct LegendSwatch {
   lv_obj_t* led;
   LegendItem item;
@@ -390,7 +392,6 @@ struct LegendSwatch {
   lv_opa_t opa;
 };
 std::vector<LegendSwatch> legendSwatches;
-uint32_t legendSwatchesSince = 0;  // our millis() when they were drawn: their animations start then
 lv_timer_t* swatchTimer = nullptr;
 
 void paintSwatch(LegendSwatch& s, uint32_t ms) {
@@ -406,9 +407,12 @@ void paintSwatch(LegendSwatch& s, uint32_t ms) {
   }
 }
 
+bool legendCovered();
+
 void tickSwatches(lv_timer_t*) {
-  if (legendSwatches.empty() || lv_obj_has_flag(panels[0], LV_OBJ_FLAG_HIDDEN)) return;
-  uint32_t ms = millis() - legendSwatchesSince;
+  // hidden or covered: left as it is (no redraw behind a card), and caught up on the first tick after
+  if (legendSwatches.empty() || lv_obj_has_flag(panels[0], LV_OBJ_FLAG_HIDDEN) || legendCovered()) return;
+  uint32_t ms = millis();
   for (LegendSwatch& s : legendSwatches) paintSwatch(s, ms);
 }
 
@@ -416,7 +420,6 @@ void showLegend() {
   legendSwatches.clear();  // before their dots go
   lv_obj_clean(legendBox);
   legendUsed = legendInUse();
-  legendSwatchesSince = millis();
   // an entry a row, full width; a long label wraps onto a second line rather than being cut off
   for (size_t i = 0; i < status.legend.size(); i++) {
     if (!legendUsed[i]) continue;
@@ -447,7 +450,7 @@ void showLegend() {
     lv_obj_remove_flag(led, LV_OBJ_FLAG_CLICKABLE);
     if (legend::animated(item)) {
       legendSwatches.push_back({led, item, gradient, c[0], LV_OPA_COVER});
-      paintSwatch(legendSwatches.back(), 0);
+      paintSwatch(legendSwatches.back(), millis());
     }
 
     lv_obj_t* text = label(row, item.label.c_str(), &lv_font_montserrat_12, kText);
@@ -3079,6 +3082,10 @@ void press(Button b) {
 }
 
 bool shown(lv_obj_t* o) { return o && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+// Something over the Chart panel's legend: another screen (the splash, Wi-Fi setup, the update screen), or a sheet
+// (an airport's card, the visualizer picker, the brightness sheet)
+bool legendCovered() { return splash || setupScr || updScr || cardOpen() || pickerOpen() || shown(bright.backdrop); }
 
 }  // namespace
 
