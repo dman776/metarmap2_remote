@@ -85,6 +85,49 @@ float gradientDist2(uint32_t color, const std::vector<uint32_t>& stops) {
   return best;
 }
 
+bool animated(const LegendItem& item) {
+  if (item.colors.empty()) return false;
+  const std::string& e = item.effect;
+  return e == "blink" || e == "chase" || e == "pulse" || e == "flash" || e == "alternate";
+}
+
+float easeInOut(float x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  // x(t) = 3(1-t)^2 t .42 + 3(1-t) t^2 .58 + t^3 rises with t: find t by bisection, then y(t)
+  auto bx = [](float t) { return 3 * (1 - t) * (1 - t) * t * 0.42f + 3 * (1 - t) * t * t * 0.58f + t * t * t; };
+  float lo = 0, hi = 1, t = x;
+  for (int i = 0; i < 20; i++) {
+    t = (lo + hi) / 2;
+    if (bx(t) < x) {
+      lo = t;
+    } else {
+      hi = t;
+    }
+  }
+  return 3 * (1 - t) * t * t + t * t * t;
+}
+
+Swatch swatchAt(const LegendItem& item, uint32_t ms) {
+  uint32_t first = item.colors.empty() ? 0 : item.colors.front();
+  if (!animated(item)) return {first, 1};
+  uint32_t second = item.colors.back();
+  float period = item.period > 0 ? item.period : kDefaultPeriod;
+  if (item.effect == "chase") period /= 2;
+  uint32_t periodMs = std::max<uint32_t>(1, (uint32_t)lroundf(period * 1000));
+  float p = (float)(ms % periodMs) / (float)periodMs;  // 0 to 1 through the period
+  if (item.effect == "blink" || item.effect == "chase") return {first, p < 0.5f ? 1 : kBlinkOffOpacity};
+  if (item.effect == "alternate") return {p < 0.5f ? first : second, 1};
+  if (item.effect == "flash") {
+    bool flashing = p < 0.075f || (p >= 0.125f && p < 0.2f);
+    return {flashing ? second : first, 1};
+  }
+  // pulse
+  float low = item.low >= 0 ? std::min(1.0f, item.low) : kDefaultLow;
+  float rise = p < 0.5f ? easeInOut(p * 2) : 1 - easeInOut(p * 2 - 1);
+  return {first, low + (1 - low) * rise};
+}
+
 std::vector<bool> inUse(const MapStatus& status, const MapLive& live, int shownIndex) {
   size_t n = status.legend.size();
   bool ready = live.valid && live.activeIndex == status.activeIndex && status.activeIndex == shownIndex;

@@ -251,6 +251,110 @@ void test_nothing_matched_shows_the_whole_legend() {
   TEST_ASSERT_EQUAL_STRING("0 1 2 3 4 5 6 7 ", used(inUse(f)).c_str());
 }
 
+// ---- how a swatch looks at a moment (the Cockpit's legend animations) ----
+
+LegendItem swatch(const std::string& effect, std::vector<uint32_t> colors, float period = 0, float low = -1) {
+  LegendItem item{"", "", effect, colors};
+  item.period = period;
+  item.low = low;
+  return item;
+}
+
+void test_which_swatches_animate() {
+  TEST_ASSERT_TRUE(legend::animated(swatch("blink", {0xff0000})));
+  TEST_ASSERT_TRUE(legend::animated(swatch("chase", {0x0000ff})));
+  TEST_ASSERT_TRUE(legend::animated(swatch("pulse", {0x00ff00})));
+  TEST_ASSERT_TRUE(legend::animated(swatch("flash", {0x5a5a5a, 0xffff00})));
+  TEST_ASSERT_TRUE(legend::animated(swatch("alternate", {0x0000ff, 0x000040})));
+  TEST_ASSERT_FALSE(legend::animated(swatch("solid", {0x00ff00})));
+  TEST_ASSERT_FALSE(legend::animated(swatch("solid", {0x00ff00, 0xffff00})));  // a gradient
+  TEST_ASSERT_FALSE(legend::animated(swatch("off", {})));
+  TEST_ASSERT_FALSE(legend::animated(swatch("blink", {})));  // no color: drawn as off
+}
+
+void test_a_still_swatch_is_its_first_color() {
+  legend::Swatch s = legend::swatchAt(swatch("solid", {0x00ff00, 0xffff00}), 1234);
+  TEST_ASSERT_EQUAL_HEX32(0x00ff00, s.color);
+  TEST_ASSERT_EQUAL_FLOAT(1, s.opacity);
+}
+
+void test_blink_is_on_then_dim_for_half_the_period_each() {
+  LegendItem red = swatch("blink", {0xff0000}, 2);
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(red, 0).opacity);
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(red, 999).opacity);  // 49-50% still on (steps(1))
+  TEST_ASSERT_EQUAL_FLOAT(0.1f, legend::swatchAt(red, 1000).opacity);
+  TEST_ASSERT_EQUAL_FLOAT(0.1f, legend::swatchAt(red, 1999).opacity);
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(red, 2000).opacity);  // round again
+  TEST_ASSERT_EQUAL_HEX32(0xff0000, legend::swatchAt(red, 1500).color);
+}
+
+void test_a_null_period_is_two_seconds() {
+  LegendItem red = swatch("blink", {0xff0000});
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(red, 999).opacity);
+  TEST_ASSERT_EQUAL_FLOAT(0.1f, legend::swatchAt(red, 1000).opacity);
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(red, 2000).opacity);
+}
+
+void test_chase_blinks_at_half_the_period() {
+  LegendItem blue = swatch("chase", {0x0000ff}, 1);  // the Chase visualizer's
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(blue, 249).opacity);
+  TEST_ASSERT_EQUAL_FLOAT(0.1f, legend::swatchAt(blue, 250).opacity);
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(blue, 500).opacity);
+}
+
+void test_alternate_is_each_color_for_half_the_period() {
+  LegendItem heavy = swatch("alternate", {0x0000ff, 0x000040}, 0.5f);
+  TEST_ASSERT_EQUAL_HEX32(0x0000ff, legend::swatchAt(heavy, 0).color);
+  TEST_ASSERT_EQUAL_HEX32(0x0000ff, legend::swatchAt(heavy, 249).color);
+  TEST_ASSERT_EQUAL_HEX32(0x000040, legend::swatchAt(heavy, 250).color);
+  TEST_ASSERT_EQUAL_HEX32(0x000040, legend::swatchAt(heavy, 499).color);
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(heavy, 300).opacity);
+}
+
+void test_flash_is_a_double_flicker() {
+  // keyframes 0% and 12.5% the flash color, 7.5%, 20% and 100% the first, steps(1): the flash for 0-150 ms and
+  // 250-400 ms of 2 s
+  LegendItem lightning = swatch("flash", {0x5a5a5a, 0xffff00}, 2);
+  auto at = [&](uint32_t ms) { return legend::swatchAt(lightning, ms).color; };
+  TEST_ASSERT_EQUAL_HEX32(0xffff00, at(0));
+  TEST_ASSERT_EQUAL_HEX32(0xffff00, at(149));
+  TEST_ASSERT_EQUAL_HEX32(0x5a5a5a, at(150));
+  TEST_ASSERT_EQUAL_HEX32(0x5a5a5a, at(249));
+  TEST_ASSERT_EQUAL_HEX32(0xffff00, at(250));
+  TEST_ASSERT_EQUAL_HEX32(0xffff00, at(399));
+  TEST_ASSERT_EQUAL_HEX32(0x5a5a5a, at(400));
+  TEST_ASSERT_EQUAL_HEX32(0x5a5a5a, at(1999));
+  TEST_ASSERT_EQUAL_HEX32(0xffff00, at(2000));
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::swatchAt(lightning, 100).opacity);
+}
+
+void test_pulse_breathes_from_low_to_full() {
+  LegendItem light = swatch("pulse", {0x0000ff}, 2, 0.3f);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 0.3f, legend::swatchAt(light, 0).opacity);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 1, legend::swatchAt(light, 1000).opacity);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 0.65f, legend::swatchAt(light, 500).opacity);  // ease-in-out: half way at half time
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 0.65f, legend::swatchAt(light, 1500).opacity);
+  // eased: slow near the ends, so a quarter of the way in time is less than a quarter of the way up
+  TEST_ASSERT_TRUE(legend::swatchAt(light, 250).opacity < 0.3f + 0.7f * 0.25f);
+  TEST_ASSERT_EQUAL_HEX32(0x0000ff, legend::swatchAt(light, 250).color);
+}
+
+void test_a_null_low_is_point_15() {
+  LegendItem estimated = swatch("pulse", {0x00ff00});
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 0.15f, legend::swatchAt(estimated, 0).opacity);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 1, legend::swatchAt(estimated, 1000).opacity);
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 0, legend::swatchAt(swatch("pulse", {0x00ff00}, 2, 0), 0).opacity);
+}
+
+void test_ease_in_out() {
+  TEST_ASSERT_EQUAL_FLOAT(0, legend::easeInOut(0));
+  TEST_ASSERT_EQUAL_FLOAT(1, legend::easeInOut(1));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 0.5f, legend::easeInOut(0.5f));
+  // cubic-bezier(.42, 0, .58, 1) at x = .25 is about .129 (and symmetric about the middle)
+  TEST_ASSERT_FLOAT_WITHIN(2e-3, 0.129f, legend::easeInOut(0.25f));
+  TEST_ASSERT_FLOAT_WITHIN(1e-4, 1 - legend::easeInOut(0.25f), legend::easeInOut(0.75f));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_the_maps_list_is_taken_at_its_word);
@@ -273,5 +377,15 @@ int main() {
   RUN_TEST(test_nothing_until_everything_is_the_same_visualizer);
   RUN_TEST(test_strip_effect_shows_the_whole_legend);
   RUN_TEST(test_nothing_matched_shows_the_whole_legend);
+  RUN_TEST(test_which_swatches_animate);
+  RUN_TEST(test_a_still_swatch_is_its_first_color);
+  RUN_TEST(test_blink_is_on_then_dim_for_half_the_period_each);
+  RUN_TEST(test_a_null_period_is_two_seconds);
+  RUN_TEST(test_chase_blinks_at_half_the_period);
+  RUN_TEST(test_alternate_is_each_color_for_half_the_period);
+  RUN_TEST(test_flash_is_a_double_flicker);
+  RUN_TEST(test_pulse_breathes_from_low_to_full);
+  RUN_TEST(test_a_null_low_is_point_15);
+  RUN_TEST(test_ease_in_out);
   return UNITY_END();
 }

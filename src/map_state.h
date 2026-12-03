@@ -35,7 +35,11 @@ struct LegendItem {
   std::string detail;
   std::string effect;            // solid, blink, pulse, flash, alternate, chase, off
   std::vector<uint32_t> colors;  // 0xRRGGBB; empty for "off"
-  std::string key;  // what /api/live's legendInUse names it by; "" from a map without it (last: keeps {label, ...})
+  std::string key;               // what /api/live's legendInUse names it by; "" from a map without it
+  // seconds per blink, pulse, flash or alternation, and a pulse's dimmest point (0 to 1); 0 and -1 when null (the
+  // swatch then uses 2 s and .15, as the Cockpit does). After key, so {label, detail, effect, colors, key} still works
+  float period = 0;
+  float low = -1;
 };
 
 // GET /api/status

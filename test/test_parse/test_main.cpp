@@ -513,6 +513,28 @@ void test_status_legend_keys() {
   TEST_ASSERT_TRUE(older.legend[0].key.empty());
 }
 
+void test_status_legend_period_and_low() {
+  // the fixture: null for a solid entry, 2.0 for the blink and the flash
+  MapStatus status = parseStatus(filtered(kStatusJson, statusFilter).as<JsonVariantConst>());
+  TEST_ASSERT_EQUAL_FLOAT(0, status.legend[0].period);
+  TEST_ASSERT_EQUAL_FLOAT(-1, status.legend[0].low);
+  TEST_ASSERT_EQUAL_FLOAT(2, status.legend[4].period);
+  TEST_ASSERT_EQUAL_FLOAT(2, status.legend[5].period);
+  // a pulse with both, the period a whole number; low 0 is kept (only null is the default)
+  const char* json = R"({"visualizer": {"active": 0, "legend": [
+      {"key": "light", "label": "Light", "colors": ["#0000ff"], "effect": "pulse", "period": 3, "low": 0.3},
+      {"key": "dark", "label": "Dark", "colors": ["#0000ff"], "effect": "pulse", "period": 1.5, "low": 0},
+      {"key": "VFR", "label": "VFR", "colors": ["#00ff00"], "effect": "solid"}]}})";
+  status = parseStatus(filtered(json, statusFilter).as<JsonVariantConst>());
+  TEST_ASSERT_EQUAL_FLOAT(3, status.legend[0].period);
+  TEST_ASSERT_FLOAT_WITHIN(1e-6, 0.3, status.legend[0].low);
+  TEST_ASSERT_EQUAL_FLOAT(1.5, status.legend[1].period);
+  TEST_ASSERT_EQUAL_FLOAT(0, status.legend[1].low);
+  // left out (an older Chart): as null
+  TEST_ASSERT_EQUAL_FLOAT(0, status.legend[2].period);
+  TEST_ASSERT_EQUAL_FLOAT(-1, status.legend[2].low);
+}
+
 void test_status_filter_drops_the_rest() {
   JsonDocument doc = filtered(kStatusJson, statusFilter);
   TEST_ASSERT_TRUE(doc["airports"][0]["windDir"].isNull());  // an airport's code, name and METAR only
@@ -550,6 +572,7 @@ int main() {
   RUN_TEST(test_version_text);
   RUN_TEST(test_status_legend);
   RUN_TEST(test_status_legend_keys);
+  RUN_TEST(test_status_legend_period_and_low);
   RUN_TEST(test_status_filter_drops_the_rest);
   return UNITY_END();
 }
