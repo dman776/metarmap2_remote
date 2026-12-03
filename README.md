@@ -57,6 +57,12 @@ buttons: **Chart**, **Airports**, and the **logo**.
 - The legend, showing only the entries the Chart is showing now: if every
   airport is VFR, just VFR (plus lightning or missing reports, if any). It
   appears once the Chart has switched, never unfiltered.
+- Each entry's swatch looks like the Chart's pixels, as on the Chart's `/cockpit`
+  page: a dot in its color, a bar for a range of colors, a ring for off, and
+  blinking (a missing report's slow red blink), breathing (an estimated
+  category, light precipitation), alternating between two colors (heavy
+  precipitation), lightning's double flicker, or Chase's quick blink, at the
+  Chart's speed for that entry (2 s when it gives none).
 - An entry a row, its whole label (a long one wraps onto a second line). When
   they don't all fit, the list glides slowly down to the last entry, rests 2 s,
   glides back up, rests, and so on. Scroll it with a finger to read it your own
@@ -675,7 +681,7 @@ for the endpoints.
 | `src/map_scan.cpp` | The map picker's scan: the Charts on the network (mDNS), on its own task |
 | `src/map_list.cpp` | The map picker's rows: one per Chart, sorted, the one in use marked, the address to save; the splash's map name; a first start's pick; the web page's pick check |
 | `src/map_route.cpp` | Reaching the Chart by its name, or by its saved IP while the name doesn't resolve |
-| `src/legend.cpp` | Which legend entries the Chart is showing |
+| `src/legend.cpp` | Which legend entries the Chart is showing, and how a swatch looks at each moment (blink, pulse, flash...) |
 | `src/pages.cpp` | The Airports panel's pages: alphabetical order, the page strip |
 | `src/skips.cpp` | The picker's skip marks: holds waiting for the Chart's answer, and what to say |
 | `src/step_pick.h` | The step chips' taps: what they show till the Chart has them, what to say, the held step's countdown |

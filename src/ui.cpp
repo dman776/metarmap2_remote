@@ -88,6 +88,7 @@ constexpr uint32_t kLegendTickMs = 40;       // the legend's auto-scroll: a step
 constexpr float kLegendPxPerSec = 24;        // this fast,
 constexpr uint32_t kLegendPauseMs = 2000;    // resting this long at the top and the bottom,
 constexpr uint32_t kLegendResumeMs = 10000;  // and starting again this long after a finger let go of it
+constexpr uint32_t kSwatchTickMs = 40;       // the legend's blinking, breathing, flashing swatches: a frame this often
 constexpr const char* kRepo = "github.com/dman776/metarmap2";
 
 MapClient* client = nullptr;
@@ -378,7 +379,45 @@ void tickLegend(lv_timer_t*) {
   if ((int32_t)lroundf(legendY) != y) lv_obj_scroll_to_y(legendBox, (int32_t)lroundf(legendY), LV_ANIM_OFF);
 }
 
+// The legend's animated swatches (blink, chase, pulse, flash, alternate), as the Cockpit shows them
+// (legend::swatchAt()). One timer paints them; it's paused while the legend has none, and paints nothing while
+// something covers the legend. Their phase is millis() itself, so a rebuilt legend (a new /api/status, another
+// in-use list) carries on where the old one was instead of starting over. showLegend() empties the list as it
+// deletes the rows, so it never holds a deleted dot.
+struct LegendSwatch {
+  lv_obj_t* led;
+  LegendItem item;
+  bool gradient;   // a bar: only its opacity changes
+  uint32_t color;  // what it shows now, so it's only redrawn when that changes
+  lv_opa_t opa;
+};
+std::vector<LegendSwatch> legendSwatches;
+lv_timer_t* swatchTimer = nullptr;
+
+void paintSwatch(LegendSwatch& s, uint32_t ms) {
+  legend::Swatch look = legend::swatchAt(s.item, ms);
+  if (!s.gradient && look.color != s.color) {
+    s.color = look.color;
+    lv_obj_set_style_bg_color(s.led, hex(look.color), 0);
+  }
+  lv_opa_t opa = (lv_opa_t)lroundf(std::max(0.0f, std::min(1.0f, look.opacity)) * LV_OPA_COVER);
+  if (opa != s.opa) {
+    s.opa = opa;
+    lv_obj_set_style_bg_opa(s.led, opa, 0);
+  }
+}
+
+bool legendCovered();
+
+void tickSwatches(lv_timer_t*) {
+  // hidden or covered: left as it is (no redraw behind a card), and caught up on the first tick after
+  if (legendSwatches.empty() || lv_obj_has_flag(panels[0], LV_OBJ_FLAG_HIDDEN) || legendCovered()) return;
+  uint32_t ms = millis();
+  for (LegendSwatch& s : legendSwatches) paintSwatch(s, ms);
+}
+
 void showLegend() {
+  legendSwatches.clear();  // before their dots go
   lv_obj_clean(legendBox);
   legendUsed = legendInUse();
   // an entry a row, full width; a long label wraps onto a second line rather than being cut off
@@ -393,7 +432,8 @@ void showLegend() {
     lv_obj_set_style_pad_column(row, 6, 0);
     lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);  // a touch on it is a touch on the legend (and scrolls it)
 
-    // The LED: a dot in its color, a bar for a gradient, a ring for off.
+    // The LED: a dot in its color, a bar for a gradient, a ring for off; blinking, breathing or flashing as the
+    // Chart's pixels do (tickSwatches())
     const auto& c = item.colors;
     bool gradient = legend::isGradient(item);
     lv_obj_t* led = dot(row, 10, c.empty() ? kBg : c[0]);
@@ -406,17 +446,24 @@ void showLegend() {
       lv_obj_set_style_radius(led, 5, 0);
       lv_obj_set_style_bg_grad_color(led, hex(c.back()), 0);
       lv_obj_set_style_bg_grad_dir(led, LV_GRAD_DIR_HOR, 0);
-    } else if (item.effect == "flash" && c.size() > 1) {
-      lv_obj_set_style_border_width(led, 2, 0);  // the flash color as a ring
-      lv_obj_set_style_border_color(led, hex(c.back()), 0);
     }
     lv_obj_remove_flag(led, LV_OBJ_FLAG_CLICKABLE);
+    if (legend::animated(item)) {
+      legendSwatches.push_back({led, item, gradient, c[0], LV_OPA_COVER});
+      paintSwatch(legendSwatches.back(), millis());
+    }
 
     lv_obj_t* text = label(row, item.label.c_str(), &lv_font_montserrat_12, kText);
     lv_obj_set_flex_grow(text, 1);
     lv_label_set_long_mode(text, LV_LABEL_LONG_WRAP);
   }
   restartLegendScroll();
+  if (!swatchTimer) return;
+  if (legendSwatches.empty()) {
+    lv_timer_pause(swatchTimer);  // nothing to animate: no CPU spent on it
+  } else {
+    lv_timer_resume(swatchTimer);
+  }
 }
 
 void markPicked(int index);
@@ -699,6 +746,8 @@ void buildLedsPanel(lv_obj_t* p) {
   for (lv_event_code_t code : {LV_EVENT_PRESSED, LV_EVENT_PRESSING, LV_EVENT_RELEASED})
     lv_obj_add_event_cb(legendBox, onLegendTouch, code, nullptr);
   lv_timer_create(tickLegend, kLegendTickMs, nullptr);
+  swatchTimer = lv_timer_create(tickSwatches, kSwatchTickMs, nullptr);
+  lv_timer_pause(swatchTimer);  // till a legend has an animated swatch
 
   // Auto (with the countdown to the next visualizer) and LED (opens the brightness sheet)
   lv_obj_t* foot = box(p, LV_FLEX_FLOW_ROW);
@@ -3033,6 +3082,10 @@ void press(Button b) {
 }
 
 bool shown(lv_obj_t* o) { return o && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+// Something over the Chart panel's legend: another screen (the splash, Wi-Fi setup, the update screen), or a sheet
+// (an airport's card, the visualizer picker, the brightness sheet)
+bool legendCovered() { return splash || setupScr || updScr || cardOpen() || pickerOpen() || shown(bright.backdrop); }
 
 }  // namespace
 

@@ -62,6 +62,8 @@ void statusFilter(JsonDocument& filter) {
   item["detail"] = true;
   item["effect"] = true;
   item["colors"] = true;
+  item["period"] = true;
+  item["low"] = true;
   JsonObject vis = filter["visualizers"].add<JsonObject>();
   vis["id"] = true;
   vis["name"] = true;
@@ -173,6 +175,8 @@ MapStatus parseStatus(JsonVariantConst doc) {
     li.label = item["label"] | "";
     li.detail = item["detail"] | "";
     li.effect = item["effect"] | "solid";
+    li.period = item["period"] | 0.0f;  // null: 0
+    li.low = item["low"] | -1.0f;       // null: -1
     for (JsonVariantConst c : item["colors"].as<JsonArrayConst>()) li.colors.push_back(parseColor(c | ""));
     status.legend.push_back(li);
   }
